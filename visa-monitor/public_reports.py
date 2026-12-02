@@ -58,7 +58,7 @@ def cvs_rows(document, now):
             continue
         out = []
         for row in table[1:]:
-            if len(row) < 7 or row[0] != "HYDERABAD" or row[1] != "H-1B (Regular)":
+            if len(row) < 7 or row[0] not in ("HYDERABAD VAC", "HYDERABAD OFC") or row[1] != "H-1B (Regular)":
                 continue
             if not row[4].isdecimal() or int(row[4]) < 1:
                 continue
@@ -83,7 +83,7 @@ def slotwatch_rows(document, now):
             continue
         out = []
         for row in table[1:]:
-            if len(row) < 5 or row[:3] != ["Hyderabad", "Interview", "H1B"]:
+            if len(row) < 5 or row[:3] != ["Hyderabad", "OFC Biometrics", "H1B"]:
                 continue
             # Require absolute day, clock and an explicit IST timezone, never a relative age.
             seen = re.match(r"^(\d{1,2} [A-Za-z]{3,4}), (\d{1,2}:\d{2} [ap]m) IST(?:\s|$)", row[4])
