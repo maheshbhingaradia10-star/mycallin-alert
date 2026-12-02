@@ -7,6 +7,8 @@ from zoneinfo import ZoneInfo
 UTC = timezone.utc
 INDIA = ZoneInfo("Asia/Kolkata")
 WINDOW = timedelta(minutes=20)
+VAC = "VAC biometrics"
+INTERVIEW = "consular interview"
 CVS = "https://www.checkvisaslots.com/latest-us-visa-availability/h-1b-regular/"
 SLOTWATCH = "https://www.slotwat.ch/live?city=all&hours=24&kind=all&page=1&q=&sort=recent&visa=h1b&from=&to="
 
@@ -58,7 +60,10 @@ def cvs_rows(document, now):
             continue
         out = []
         for row in table[1:]:
-            if len(row) < 7 or row[0] not in ("HYDERABAD VAC", "HYDERABAD OFC") or row[1] != "H-1B (Regular)":
+            if len(row) < 7 or row[1] != "H-1B (Regular)":
+                continue
+            stage = {"HYDERABAD VAC": VAC, "HYDERABAD OFC": VAC, "HYDERABAD": INTERVIEW}.get(row[0])
+            if not stage:
                 continue
             if not row[4].isdecimal() or int(row[4]) < 1:
                 continue
@@ -68,7 +73,7 @@ def cvs_rows(document, now):
             except ValueError:
                 continue
             if timedelta(0) <= now - stamp <= WINDOW and (day is None or day > now.astimezone(INDIA).date()):
-                out.append((day, stamp, int(row[4])))
+                out.append((day, stamp, int(row[4]), stage))
         return out
     raise ValueError("unrecognized CheckVisaSlots public table")
 
@@ -83,7 +88,10 @@ def slotwatch_rows(document, now):
             continue
         out = []
         for row in table[1:]:
-            if len(row) < 5 or row[:3] != ["Hyderabad", "OFC Biometrics", "H1B"]:
+            if len(row) < 5 or row[0] != "Hyderabad" or row[2] != "H1B":
+                continue
+            stage = {"OFC Biometrics": VAC, "Interview": INTERVIEW}.get(row[1])
+            if not stage:
                 continue
             # Require absolute day, clock and an explicit IST timezone, never a relative age.
             seen = re.match(r"^(\d{1,2} [A-Za-z]{3,4}), (\d{1,2}:\d{2} [ap]m) IST(?:\s|$)", row[4])
@@ -103,6 +111,6 @@ def slotwatch_rows(document, now):
             count = int(appt[2] or 1)
             for stamp in candidates:
                 if count > 0 and timedelta(0) <= now - stamp <= WINDOW and day > now.astimezone(INDIA).date():
-                    out.append((day, stamp, count))
+                    out.append((day, stamp, count, stage))
         return out
     raise ValueError("unrecognized SlotWatch public table")
