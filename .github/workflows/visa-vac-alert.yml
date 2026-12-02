@@ -33,6 +33,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s visa-monitor -p 'test_*.py' -v
+      - name: Check public source reachability without sending alerts
+        run: python visa-monitor/visa_watch.py --once --dry-run --state /tmp/visa-source-probe.json
 
   setup-delivery:
     if: github.event_name == 'workflow_dispatch' && startsWith(inputs.mode, 'test-')
