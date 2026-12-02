@@ -1,4 +1,4 @@
-name: Hyderabad H-1B VAC alerts
+name: Hyderabad H-1B stamping alerts
 
 on:
   push:
