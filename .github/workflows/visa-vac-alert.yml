@@ -1,4 +1,4 @@
-name: Hyderabad H-1B VAC alerts
+name: Hyderabad H-1B VAC alerts (retired)
 
 on:
   push:
@@ -6,8 +6,6 @@ on:
     paths:
       - 'visa-monitor/**'
       - '.github/workflows/visa-vac-alert.yml'
-  schedule:
-    - cron: '2/5 * * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -53,7 +51,7 @@ jobs:
         run: python visa-monitor/visa_watch.py --test-email --state /tmp/visa-test-state.json
 
   watch:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'test-email')
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 28
     concurrency:
