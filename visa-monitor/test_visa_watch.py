@@ -25,7 +25,7 @@ def table(headers, *rows):
 
 
 def page(**changes):
-    slot = dict(location="HYDERABAD", category="H-1B (Regular)", day="25 Nov, 26",
+    slot = dict(location="HYDERABAD VAC", category="H-1B (Regular)", day="25 Nov, 26",
                 available=2, count=2, stamp="12 Oct 2026, 04:20 PM", relative="10 minutes ago")
     slot.update(changes)
     return table(CVS_HEADERS, list(slot.values()))
@@ -45,8 +45,8 @@ class ParserTests(unittest.TestCase):
 
     def test_no_false_openings(self):
         cases = [dict(stamp='12 Oct 2026, 04:09 PM'), dict(stamp='12 Oct 2026, 04:31 PM'),
-                 dict(stamp='1 min ago'), dict(location='HYDERABAD VAC'), dict(location='HYDERABAD OFC'), dict(location='CHENNAI'),
-                 dict(category='H-1B (Interview Waiver)'), dict(category='H-1B (TCN)'), dict(day='12 Oct, 26'), dict(day='Not available'),
+                 dict(stamp='1 min ago'), dict(location='HYDERABAD'), dict(location='CHENNAI VAC'),
+                 dict(category='H-1B (Interview Waiver)'), dict(day='12 Oct, 26'), dict(day='Not available'),
                  dict(count=0)]
         for changes in cases:
             with self.subTest(changes=changes):
@@ -57,12 +57,12 @@ class ParserTests(unittest.TestCase):
             watch.parse_reports('<p>H1B Hyderabad VAC available today</p>', NOW)
 
     def test_slotwatch_requires_exact_location_stage_and_absolute_time(self):
-        row = ['Hyderabad', 'Interview', 'H1B', '25 Nov 2026 2 new dates',
+        row = ['Hyderabad', 'OFC Biometrics', 'H1B', '25 Nov 2026 2 new dates',
                '12 Oct, 9:50 pm IST 10 min ago', 'Inspect']
         report, = watch.parse_reports(table(SW_HEADERS, row), NOW, watch.SLOTWATCH)
         self.assertEqual(report.dates_count, 2)
         self.assertEqual(report.reported_at, NOW - timedelta(minutes=10))
-        for i, value in [(0, 'Chennai'), (1, 'OFC Biometrics'), (2, 'B1/B2'), (4, '10 min ago')]:
+        for i, value in [(0, 'Chennai'), (1, 'Interview'), (2, 'B1/B2'), (4, '10 min ago')]:
             other = row.copy()
             other[i] = value
             self.assertEqual(watch.parse_reports(table(SW_HEADERS, other), NOW, watch.SLOTWATCH), [])
@@ -143,18 +143,6 @@ class DeliveryTests(unittest.TestCase):
         with patch.object(watch, 'fetch_document', return_value=(page(), 120, None)), patch.object(watch, 'parse_reports', return_value=[report]):
             watch.check_once(self.path, 120)
         self.assertEqual(FakeSMTP.calls, 0)
-
-    def test_no_call_for_fresh_biometrics_from_either_source(self):
-        now = datetime.now(timezone.utc)
-        stamp = now.astimezone(watch.INDIA).strftime('%d %b, %I:%M %p IST').replace('AM','am').replace('PM','pm')
-        future = (now + timedelta(days=45)).strftime('%d %b %Y')
-        sw = table(SW_HEADERS, ['Hyderabad','OFC Biometrics','H1B',future,stamp,'Inspect'])
-        cvs = page(location='HYDERABAD VAC', stamp=now.strftime('%d %b %Y, %I:%M %p'), day='LOGIN')
-        def fetch(url, *_):
-            return (cvs if url == watch.SOURCE else sw, 120, None)
-        with patch.object(watch, 'fetch_document', side_effect=fetch), patch.object(watch.phone_call, 'send') as send:
-            self.assertTrue(watch.check_once(self.path, 120, channel='call'))
-            send.assert_not_called()
 
     def test_second_source_survives_403_and_pushes_once(self):
         now = datetime.now(timezone.utc)
