@@ -1,4 +1,4 @@
-name: Hyderabad H-1B VAC alerts
+name: Hyderabad H-1B interview alerts
 
 on:
   push:
@@ -68,7 +68,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 28
     concurrency:
-      group: hyderabad-vac-monitor
+      group: hyderabad-consular-monitor
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -81,8 +81,8 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: state/visa-watch.json
-          key: visa-watch-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: visa-watch-v1-
+          key: visa-interview-watch-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: visa-interview-watch-v1-
       - name: Check public reports every two minutes
         env:
           RUN_MODE: ${{ inputs.mode || 'monitor' }}
@@ -109,4 +109,4 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: state/visa-watch.json
-          key: visa-watch-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: visa-interview-watch-v1-${{ github.run_id }}-${{ github.run_attempt }}
