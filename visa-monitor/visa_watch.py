@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""Read a public, crowdsourced CheckVisaSlots snapshot and email exact matches.
-
-No visa-portal access or credentials. No third-party packages. createdon in the
-provider's slot objects is UTC: its published SlotAvailabilityTable client uses
-dayjs.utc(s.createdon, 'YYYY-MM-DD HH:mm:ss'). The HTML display's timezone labels
-are inconsistent, so this program never parses those labels or relative times.
-"""
+"""Check public Hyderabad H-1B VAC reports and dispatch email or audible push."""
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from public_reports import CVS, SLOTWATCH, WINDOW, cvs_rows, slotwatch_rows
+import audible_push
+import phone_call
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -17,12 +15,10 @@ from email import policy
 from email.utils import format_datetime, parsedate_to_datetime, parseaddr
 import fcntl
 import hashlib
-from html.parser import HTMLParser
 import json
 import logging
 import os
 from pathlib import Path
-import re
 import smtplib
 import ssl
 import tempfile
@@ -31,11 +27,10 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-SOURCE = 'https://checkvisaslots.com/latest-us-visa-availability/h-1b-regular/'
+SOURCE = CVS
 UTC = timezone.utc
 INDIA = ZoneInfo('Asia/Kolkata')
 CHICAGO = ZoneInfo('America/Chicago')
-MAX_AGE = timedelta(minutes=60)
 MIN_INTERVAL = 120
 LOG = logging.getLogger('visa_watch')
 
@@ -50,107 +45,26 @@ class DeliveryUncertain(Exception):
 
 @dataclass(frozen=True)
 class Report:
-    appointment: date
+    appointment: date | None
     reported_at: datetime
     image_hash: str
     dates_count: int
+    source: str = SOURCE
 
     @property
     def key(self):
         # Same screenshot is not re-alerted if the snapshot timestamp changes.
-        raw = f'{SOURCE}|HYDERABAD VAC|H-1B (Regular)|{self.image_hash}|{self.appointment}'
+        raw = f'{self.source}|HYDERABAD VAC|H-1B (Regular)|{self.image_hash}|{self.appointment}'
         return hashlib.sha256(raw.encode()).hexdigest()
 
 
-class Scripts(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.inside = False
-        self.items = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag == 'script':
-            self.inside = True
-
-    def handle_endtag(self, tag):
-        if tag == 'script':
-            self.inside = False
-
-    def handle_data(self, data):
-        if self.inside:
-            self.items.append(data)
-
-
-def parse_reports(document: str, now: datetime) -> list[Report]:
-    """Fail closed unless the expected public Next.js snapshot schema is present."""
-    if now.tzinfo is None:
-        raise ValueError('now must include timezone')
-    now = now.astimezone(UTC)
-    parser = Scripts()
-    parser.feed(document)
-    decoder = json.JSONDecoder()
-    datasets = []
-    for script in parser.items:
-        for match in re.finditer(r'self\.__next_f\.push\(', script):
-            try:
-                push, _ = decoder.raw_decode(script[match.end():])
-            except (ValueError, TypeError):
-                continue
-            if not isinstance(push, list) or len(push) != 2 or not isinstance(push[1], str):
-                continue
-            payload = push[1]
-            for start in re.finditer(r'"initialData"\s*:\s*', payload):
-                try:
-                    data, _ = decoder.raw_decode(payload[start.end():])
-                except (ValueError, TypeError):
-                    continue
-                if isinstance(data, dict) and isinstance(data.get('slots'), list):
-                    datasets.append(data)
-    if len(datasets) != 1:
-        raise SourceError('expected exactly one public availability dataset')
-    data = datasets[0]
-    generated = data.get('createdon')
-    if type(generated) not in (int, float) or not 1_000_000_000_000 < generated < 9_999_999_999_999:
-        raise SourceError('snapshot timestamp missing or unknown format')
-    generated_at = datetime.fromtimestamp(generated / 1000, UTC)
-    if not -timedelta(minutes=2) <= now - generated_at <= MAX_AGE:
-        raise SourceError('snapshot is stale or timestamp is in the future')
-
-    found = {}
-    for slot in data['slots']:
-        if not isinstance(slot, dict):
-            continue
-        if slot.get('visa_location') not in ('HYDERABAD VAC', 'HYDERABAD OFC'):
-            continue
-        if slot.get('visa_type') != 'H-1B (Regular)':
-            continue
-        stamp = slot.get('createdon')
-        earliest = slot.get('earliest_date')
-        identity = slot.get('imghash')
-        count = slot.get('no_of_dates')
-        if not isinstance(stamp, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}', stamp):
-            continue
-        if not isinstance(earliest, str) or not re.fullmatch(r'\d{2} [A-Z][a-z]{2}, \d{2}', earliest):
-            continue
-        if not isinstance(identity, str) or not re.fullmatch(r'[A-Za-z0-9_-]{6,128}', identity):
-            continue
-        if type(count) is not int or count <= 0:
-            continue
-        try:
-            reported = datetime.strptime(stamp, '%Y-%m-%d %H:%M:%S').replace(tzinfo=UTC)
-            appointment = datetime.strptime(earliest, '%d %b, %y').date()
-        except ValueError:
-            continue
-        # Future-dated observations are not credible. Only future India dates.
-        if not timedelta(0) <= now - reported <= MAX_AGE:
-            continue
-        if reported > generated_at + timedelta(seconds=1):
-            continue
-        if appointment <= now.astimezone(INDIA).date():
-            continue
-        report = Report(appointment, reported, identity, count)
-        found[report.key] = report
-    return sorted(found.values(), key=lambda item: item.reported_at)
+def parse_reports(document: str, now: datetime, source=SOURCE) -> list[Report]:
+    parser = cvs_rows if source == SOURCE else slotwatch_rows
+    try:
+        return [Report(day, stamp, stamp.isoformat(), count, source)
+                for day, stamp, count in parser(document, now)]
+    except ValueError as error:
+        raise SourceError(str(error)) from None
 
 
 def load_state(path: Path):
@@ -213,33 +127,42 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise SourceError('unexpected source redirect')
 
 
-def fetch_document(state, state_path, now, interval):
-    if now.timestamp() < state.get('next_fetch_at', 0):
-        return None
-    request = urllib.request.Request(SOURCE, headers={
-        'User-Agent': 'VisaAvailabilityMonitor/1.0 (personal public-report reader)',
+def fetch_document(source, now, interval):
+    request = urllib.request.Request(source, headers={
+        'User-Agent': 'VisaAvailabilityMonitor/2.0 (personal public-report reader)',
         'Accept': 'text/html',
     })
-    state['next_fetch_at'] = now.timestamp() + interval
-    save_state(state_path, state)
     opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
     try:
-        with opener.open(request, timeout=25) as response:
+        with opener.open(request, timeout=8) as response:
             if response.status != 200 or 'text/html' not in response.headers.get('Content-Type', ''):
-                raise SourceError('unexpected source response')
+                return None, interval, 'unexpected content'
             raw = response.read(2_000_001)
             if len(raw) > 2_000_000:
-                raise SourceError('response too large')
-            return raw.decode('utf-8', errors='strict')
+                return None, interval, 'response too large'
+            return raw.decode('utf-8', errors='strict'), interval, None
     except urllib.error.HTTPError as error:
+        delay = interval
         if error.code in (429, 503):
-            delay = retry_delay(error.headers.get('Retry-After'), now)
-            state['next_fetch_at'] = now.timestamp() + max(interval, delay)
+            delay = max(interval, retry_delay(error.headers.get('Retry-After'), now))
         elif error.code in (401, 403):
-            state['next_fetch_at'] = now.timestamp() + 3600
-        save_state(state_path, state)
-        # Never log arbitrary provider bodies/URLs or SMTP exception text.
-        raise SourceError(f'HTTP status {error.code}') from None
+            delay = max(interval, 3600)
+        return None, delay, f'HTTP {error.code}'
+    except (OSError, SourceError, UnicodeError):
+        return None, interval, 'network or response failure'
+
+
+def alert_copy(report):
+    if report is None:
+        return ('SETUP TEST: Hyderabad H-1B',
+                'Siren test only. No visa appointment opening is being reported.')
+    when = report.reported_at
+    date_info = (f'Earliest: {report.appointment:%d %b %Y}.' if report.appointment
+                 else 'Dates hidden; December availability unconfirmed.')
+    return ('Hyderabad H-1B VAC',
+            f'{report.dates_count} biometrics dates reported. {date_info} Seen '
+            f'{when.astimezone(CHICAGO):%d %b %H:%M %Z} / {when.astimezone(INDIA):%d %b %H:%M %Z}. '
+            f'Community report, not confirmed bookable. Source: {report.source}')
 
 
 def email_config():
@@ -261,23 +184,9 @@ def compose(report: Report | None, key: str):
     msg['To'] = recipient
     msg['Date'] = format_datetime(datetime.now(UTC))
     msg['Message-ID'] = f'<visa-watch-{key}@{user.split("@", 1)[1]}>'
-    if report is None:
-        msg['Subject'] = 'SETUP TEST — Hyderabad H-1B VAC email alerts'
-        msg.set_content('This is an email setup test, not an appointment availability alert.\n'
-                        'The monitor reads public community reports for H-1B regular Hyderabad VAC/OFC.\n'
-                        'It does not log into your visa account or book appointments.\n')
-    else:
-        msg['Subject'] = f'Community report: Hyderabad H-1B VAC — {report.appointment:%d %b %Y}'
-        msg.set_content(
-            'A public community report matches H-1B (Regular), Hyderabad VAC/OFC.\n\n'
-            f'Earliest appointment date reported: {report.appointment:%d %B %Y}\n'
-            f'Total dates reported: {report.dates_count} (other dates not exposed by this snapshot)\n'
-            f'Report time in India: {report.reported_at.astimezone(INDIA):%d %b %Y %I:%M:%S %p %Z}\n'
-            f'Report time in Chicago: {report.reported_at.astimezone(CHICAGO):%d %b %Y %I:%M:%S %p %Z}\n'
-            f'Source: {SOURCE}\n\n'
-            'This is community-reported availability. Verify it in your own visa portal; '
-            'availability has not been independently verified and no appointment has been booked.\n'
-        )
+    title, body = alert_copy(report)
+    msg['Subject'] = title
+    msg.set_content(body + '\n\nOfficial booking portal: ' + audible_push.PORTAL + '\n')
     return msg
 
 
@@ -321,27 +230,98 @@ def send_message(msg, key, state, state_path):
             smtp.close()
 
 
-def check_once(state_path: Path, interval: int, dry_run=False):
+def matches_recent(report, state):
+    for item in state.get('recent', []):
+        stamp = datetime.fromisoformat(item['seen'])
+        if abs(stamp - report.reported_at) > WINDOW or item['count'] != report.dates_count:
+            continue
+        day = report.appointment.isoformat() if report.appointment else None
+        if not item['day'] or not day or item['day'] == day:
+            return True
+    return False
+
+
+def spoken_copy(report):
+    if report is None:
+        return 'Test only. This is your Hyderabad visa call test. No opening is being reported.'
+    day = (f'Earliest reported date: {report.appointment:%B %d, %Y}.'
+           if report.appointment else 'The dates are hidden.')
+    return (f'Hyderabad H one B biometrics alert. {report.dates_count} dates reported. '
+            f'{day} Availability is not confirmed. Check the official visa portal now.')
+
+
+def push_report(report, key, state, state_path, channel='push'):
+    provider = phone_call if channel == 'call' else audible_push
+    provider.config()
+    state['reports'][key] = {'status': 'pending'}
+    save_state(state_path, state)
+    try:
+        if channel == 'call':
+            provider.send(spoken_copy(report))
+        else:
+            provider.send(*alert_copy(report))
+    except urllib.error.HTTPError as error:
+        if error.code in (400, 401, 403, 429):
+            del state['reports'][key]
+            save_state(state_path, state)
+        raise
+    state['reports'][key] = {'status': 'accepted'}
+    save_state(state_path, state)
+    LOG.info('%s API accepted request; device delivery is unverified', channel)
+
+
+def check_once(state_path: Path, interval: int, dry_run=False, channel='email'):
     with state_lock(state_path):
         state = load_state(state_path)
         now = datetime.now(UTC)
-        document = fetch_document(state, state_path, now, interval)
-        if document is None:
-            LOG.info('source backoff active; next request at %s',
-                     datetime.fromtimestamp(state['next_fetch_at'], UTC).isoformat())
-            return
-        reports = parse_reports(document, datetime.now(UTC))
-        LOG.info('public source checked; qualifying reports=%d', len(reports))
-        if dry_run:
-            LOG.info('dry run: no email attempted')
-            return
-        for report in reports:
-            existing = state['reports'].get(report.key)
-            if existing:
-                if existing.get('status') == 'pending':
-                    LOG.warning('SMTP acknowledgement previously unknown; key=%s suppressed', report.key[:12])
-                continue
-            send_message(compose(report, report.key), report.key, state, state_path)
+        if 'sources' not in state:
+            state['sources'] = {SOURCE: state.get('next_fetch_at', 0)}
+        pending = [url for url in (SOURCE, SLOTWATCH)
+                   if now.timestamp() >= state['sources'].get(url, 0)]
+        if not pending:
+            LOG.info('Both public sources are in backoff; no availability claim made')
+            return False
+        succeeded = False
+        total = 0
+        state['recent'] = [item for item in state.get('recent', [])
+                           if now - datetime.fromisoformat(item['seen']) <= 2 * WINDOW]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = {pool.submit(fetch_document, url, now, interval): url for url in pending}
+            for future in as_completed(futures):
+                url = futures[future]
+                document, delay, error = future.result()
+                state['sources'][url] = now.timestamp() + delay
+                save_state(state_path, state)
+                if error:
+                    LOG.warning('%s check failed: %s', 'CheckVisaSlots' if url == SOURCE else 'SlotWatch', error)
+                    continue
+                try:
+                    observations = parse_reports(document, datetime.now(UTC), url)
+                except SourceError as error:
+                    LOG.warning('source format changed: %s', error)
+                    continue
+                succeeded = True
+                total += len(observations)
+                if dry_run:
+                    continue
+                # Do not hold a fresh alert while the other source is stalled.
+                for report in observations:
+                    if not timedelta(0) <= datetime.now(UTC) - report.reported_at <= WINDOW:
+                        continue
+                    if report.key in state['reports'] or matches_recent(report, state):
+                        continue
+                    try:
+                        if channel in ('push', 'call'):
+                            push_report(report, report.key, state, state_path, channel)
+                        else:
+                            send_message(compose(report, report.key), report.key, state, state_path)
+                    finally:
+                        if report.key in state['reports']:
+                            state['recent'].append({'seen': report.reported_at.isoformat(), 'count': report.dates_count,
+                                                    'day': report.appointment.isoformat() if report.appointment else None})
+                            save_state(state_path, state)
+        LOG.info('qualifying public reports=%d%s', total, ' (dry run)' if dry_run else '')
+        return succeeded
 
 
 def main():
@@ -350,6 +330,9 @@ def main():
     modes.add_argument('--once', action='store_true')
     modes.add_argument('--loop', action='store_true')
     modes.add_argument('--test-email', action='store_true')
+    modes.add_argument('--test-push', action='store_true')
+    modes.add_argument('--test-call', action='store_true')
+    parser.add_argument('--channel', choices=('email', 'push', 'call'), default=os.getenv('VISA_ALERT_CHANNEL') or 'email')
     parser.add_argument('--interval', type=int, default=120, help='seconds; minimum 120 (source publishes every 2 minutes)')
     parser.add_argument('--state', type=Path, default=Path('state/visa-watch.json'))
     parser.add_argument('--duration', type=int, default=0, help='stop looping after this many seconds; 0 runs until stopped')
@@ -359,9 +342,25 @@ def main():
         parser.error('minimum interval is 120 seconds')
     if args.duration < 0:
         parser.error('duration must not be negative')
-    if args.test_email and args.dry_run:
-        parser.error('--test-email and --dry-run cannot be combined')
+    if (args.test_email or args.test_push or args.test_call) and args.dry_run:
+        parser.error('a delivery test cannot be combined with --dry-run')
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+    if args.test_call:
+        try:
+            phone_call.send(spoken_copy(None))
+            LOG.info('Test call accepted; confirm the phone rang and played the test')
+            return 0
+        except Exception as error:
+            LOG.error('setup call failed (%s); call not confirmed', type(error).__name__)
+            return 1
+    if args.test_push:
+        try:
+            audible_push.send(*alert_copy(None))
+            LOG.info('Siren test accepted; confirm sound on the iPhone')
+            return 0
+        except Exception as error:
+            LOG.error('push setup test failed (%s); delivery not confirmed', type(error).__name__)
+            return 1
     if args.test_email:
         try:
             with state_lock(args.state):
@@ -373,9 +372,11 @@ def main():
             LOG.error('setup email failed (%s); delivery not confirmed', type(error).__name__)
             return 1
     deadline = time.monotonic() + args.duration if args.duration else None
+    healthy = False
     while True:
         try:
-            check_once(args.state, args.interval, args.dry_run)
+            ok = check_once(args.state, args.interval, args.dry_run, args.channel)
+            healthy = healthy or ok
         except Exception as error:
             if isinstance(error, SourceError):
                 # SourceError contains only our fixed diagnostic strings/status codes.
@@ -385,14 +386,14 @@ def main():
             if not args.loop:
                 return 1
         if not args.loop:
-            return 0
+            return 0 if healthy else 1
         if deadline is not None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return 0
+                return 0 if healthy else 1
             time.sleep(min(args.interval, remaining))
             if time.monotonic() >= deadline:
-                return 0
+                return 0 if healthy else 1
         else:
             time.sleep(args.interval)
 
