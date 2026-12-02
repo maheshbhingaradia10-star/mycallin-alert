@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check public Hyderabad H-1B consular interview reports and dispatch email or audible push."""
+"""Check public Hyderabad H-1B VAC reports and dispatch email or audible push."""
 from __future__ import annotations
 
 import argparse
@@ -54,7 +54,7 @@ class Report:
     @property
     def key(self):
         # Same screenshot is not re-alerted if the snapshot timestamp changes.
-        raw = f'{self.source}|HYDERABAD CONSULAR|H-1B (Regular)|{self.image_hash}|{self.appointment}'
+        raw = f'{self.source}|HYDERABAD VAC|H-1B (Regular)|{self.image_hash}|{self.appointment}'
         return hashlib.sha256(raw.encode()).hexdigest()
 
 
@@ -159,8 +159,8 @@ def alert_copy(report):
     when = report.reported_at
     date_info = (f'Earliest: {report.appointment:%d %b %Y}.' if report.appointment
                  else 'Dates hidden; December availability unconfirmed.')
-    return ('Hyderabad H-1B consular interview',
-            f'{report.dates_count} consular interview dates reported. {date_info} Seen '
+    return ('Hyderabad H-1B VAC',
+            f'{report.dates_count} biometrics dates reported. {date_info} Seen '
             f'{when.astimezone(CHICAGO):%d %b %H:%M %Z} / {when.astimezone(INDIA):%d %b %H:%M %Z}. '
             f'Community report, not confirmed bookable. Source: {report.source}')
 
@@ -246,7 +246,7 @@ def spoken_copy(report):
         return 'Test only. This is your Hyderabad visa call test. No opening is being reported.'
     day = (f'Earliest reported date: {report.appointment:%B %d, %Y}.'
            if report.appointment else 'The dates are hidden.')
-    return (f'Hyderabad H one B consular interview alert. {report.dates_count} dates reported. '
+    return (f'Hyderabad H one B biometrics alert. {report.dates_count} dates reported. '
             f'{day} Availability is not confirmed. Check the official visa portal now.')
 
 
