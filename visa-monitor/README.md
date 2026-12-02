@@ -1,15 +1,15 @@
-# Hyderabad H-1B VAC phone alerts
+# Hyderabad H-1B stamping phone alerts
 
 This watcher checks the visible public CheckVisaSlots and SlotWatch pages in
 parallel every 120 seconds while the process is running. A matching newly seen
-regular H-1B Hyderabad VAC/OFC report can be sent as soon as either source
+regular H-1B Hyderabad VAC/OFC biometrics or consular interview report can be sent as soon as either source
 returns it. Dates hidden by a source stay hidden. Stale reports (over 20
 minutes), ambiguous stages, cached repeats and overlapping reports are filtered.
 No official portal login, credentials, screenshot uploads or booking.
 
 Neither source is an official release event. A new appointment can disappear
 before a community report or a phone call. Never assume a biometrics report is
-a complete appointment; verify in https://www.usvisascheduling.com/.
+a complete appointment. Each stage is reported independently; verify in https://www.usvisascheduling.com/.
 
 ## Enable actual calls
 
@@ -19,7 +19,7 @@ a complete appointment; verify in https://www.usvisascheduling.com/.
 2. Add Actions secrets `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`,
    `VISA_CALL_FROM`, and `VISA_CALL_TO`. Both phone numbers must be E.164.
    Never paste credentials or phone numbers in this repository or chat.
-3. Manually run **Hyderabad H-1B VAC alerts → test-call**, selecting the branch
+3. Manually run **Hyderabad H-1B stamping alerts → test-call**, selecting the branch
    containing this workflow. Answer the phone and confirm you hear “Test only.”
    This does not read any visa source or claim an opening.
 4. Run **dry-run** on the deployment runner to verify that at least one live
