@@ -1,3 +1,5 @@
+> Deployment disabled pending an authorized source. SlotWatch prohibits scraping in its [terms](https://www.slotwat.ch/terms), and CheckVisaSlots returned HTTP 403 from Cloudflare. Do not enable the polling workflows against these sites or try to evade blocks. The public SlotWatch live page has its own refresh and can be used directly in a browser.
+
 # Hyderabad H-1B stamping phone alerts
 
 This watcher checks the visible public CheckVisaSlots and SlotWatch pages in
