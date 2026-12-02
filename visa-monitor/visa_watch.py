@@ -51,6 +51,7 @@ class Report:
     dates_count: int
     source: str = SOURCE
     stage: str = VAC
+    earliest_slots: int | None = None
 
     @property
     def key(self):
@@ -63,8 +64,8 @@ class Report:
 def parse_reports(document: str, now: datetime, source=SOURCE) -> list[Report]:
     parser = cvs_rows if source == SOURCE else slotwatch_rows
     try:
-        return [Report(day, stamp, stamp.isoformat(), count, source, stage)
-                for day, stamp, count, stage in parser(document, now)]
+        return [Report(day, stamp, stamp.isoformat(), count, source, stage, slots)
+                for day, stamp, count, stage, slots in parser(document, now)]
     except ValueError as error:
         raise SourceError(str(error)) from None
 
@@ -233,16 +234,30 @@ def send_message(msg, key, state, state_path):
 
 
 def matches_recent(report, state):
-    for item in state.get('recent', []):
-        if item.get('stage', VAC) != report.stage:
-            continue
-        stamp = datetime.fromisoformat(item['seen'])
-        if abs(stamp - report.reported_at) > WINDOW or item['count'] != report.dates_count:
-            continue
-        day = report.appointment.isoformat() if report.appointment else None
-        if not item['day'] or not day or item['day'] == day:
+    day = report.appointment.isoformat() if report.appointment else None
+    candidates = [
+        (datetime.fromisoformat(item['seen']), item)
+        for item in state.get('recent', [])
+        if item.get('stage', VAC) == report.stage and item['count'] == report.dates_count
+    ]
+    candidates = [(stamp, item) for stamp, item in candidates
+                  if abs(stamp - report.reported_at) <= WINDOW]
+    same_source = [(stamp, item) for stamp, item in candidates
+                   if item.get('source') == report.source]
+    if same_source:
+        stamp, latest = max(same_source, key=lambda entry: entry[0])
+        if report.reported_at <= stamp:
             return True
-    return False
+        prior_slots = latest.get('earliest_slots')
+        if day and latest['day'] and latest['day'] != day:
+            return False
+        # A timestamp-only refresh is not new. An increase in a visible
+        # inventory count is evidence even when the dates require sign-in.
+        if (prior_slots is not None and report.earliest_slots is not None
+                and report.earliest_slots > prior_slots):
+            return False
+    return any(not item['day'] or not day or item['day'] == day
+               for _, item in candidates)
 
 
 def spoken_copy(report):
@@ -322,7 +337,8 @@ def check_once(state_path: Path, interval: int, dry_run=False, channel='email'):
                     finally:
                         if report.key in state['reports']:
                             state['recent'].append({'seen': report.reported_at.isoformat(), 'count': report.dates_count,
-                                                    'stage': report.stage, 'day': report.appointment.isoformat() if report.appointment else None})
+                                                    'stage': report.stage, 'day': report.appointment.isoformat() if report.appointment else None,
+                                                    'source': report.source, 'earliest_slots': report.earliest_slots})
                             save_state(state_path, state)
         LOG.info('qualifying public reports=%d%s', total, ' (dry run)' if dry_run else '')
         return succeeded
@@ -378,6 +394,7 @@ def main():
     deadline = time.monotonic() + args.duration if args.duration else None
     healthy = False
     while True:
+        cycle_start = time.monotonic()
         try:
             ok = check_once(args.state, args.interval, args.dry_run, args.channel)
             healthy = healthy or ok
@@ -391,15 +408,16 @@ def main():
                 return 1
         if not args.loop:
             return 0 if healthy else 1
+        sleep_for = max(0, cycle_start + args.interval - time.monotonic())
         if deadline is not None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return 0 if healthy else 1
-            time.sleep(min(args.interval, remaining))
+            time.sleep(min(sleep_for, remaining))
             if time.monotonic() >= deadline:
                 return 0 if healthy else 1
         else:
-            time.sleep(args.interval)
+            time.sleep(sleep_for)
 
 
 if __name__ == '__main__':

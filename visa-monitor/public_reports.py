@@ -73,7 +73,8 @@ def cvs_rows(document, now):
             except ValueError:
                 continue
             if timedelta(0) <= now - stamp <= WINDOW and (day is None or day > now.astimezone(INDIA).date()):
-                out.append((day, stamp, int(row[4]), stage))
+                out.append((day, stamp, int(row[4]), stage,
+                            int(row[3]) if row[3].isdecimal() else None))
         return out
     raise ValueError("unrecognized CheckVisaSlots public table")
 
@@ -111,6 +112,6 @@ def slotwatch_rows(document, now):
             count = int(appt[2] or 1)
             for stamp in candidates:
                 if count > 0 and timedelta(0) <= now - stamp <= WINDOW and day > now.astimezone(INDIA).date():
-                    out.append((day, stamp, count, stage))
+                    out.append((day, stamp, count, stage, None))
         return out
     raise ValueError("unrecognized SlotWatch public table")

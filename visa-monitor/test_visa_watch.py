@@ -74,6 +74,20 @@ class ParserTests(unittest.TestCase):
         self.assertTrue(watch.matches_recent(report, {'recent': [
             {'seen': report.reported_at.isoformat(), 'count': 2, 'day': None}]}))
 
+    def test_hidden_same_count_report_needs_independent_new_evidence(self):
+        first, = watch.parse_reports(page(day='LOGIN'), NOW)
+        recent = {'recent': [{'seen': first.reported_at.isoformat(), 'count': first.dates_count,
+                              'day': None, 'stage': first.stage, 'source': first.source,
+                              'earliest_slots': first.earliest_slots}]}
+        refresh, = watch.parse_reports(page(day='LOGIN', stamp='12 Oct 2026, 04:25 PM'), NOW)
+        separate, = watch.parse_reports(page(day='LOGIN', stamp='12 Oct 2026, 04:26 PM', available=3), NOW)
+        self.assertTrue(watch.matches_recent(refresh, recent))
+        self.assertFalse(watch.matches_recent(separate, recent))
+        row = ['Hyderabad', 'OFC Biometrics', 'H1B', '25 Nov 2026 2 new dates',
+               '12 Oct, 9:53 pm IST 7 min ago', 'Inspect']
+        duplicate, = watch.parse_reports(table(SW_HEADERS, row), NOW, watch.SLOTWATCH)
+        self.assertTrue(watch.matches_recent(duplicate, recent))
+
     def test_both_stages_are_distinct_in_sources_delivery_and_dedup(self):
         vac, = watch.parse_reports(page(), NOW)
         interview, = watch.parse_reports(page(location='HYDERABAD'), NOW)
