@@ -45,7 +45,7 @@ class ParserTests(unittest.TestCase):
 
     def test_no_false_openings(self):
         cases = [dict(stamp='12 Oct 2026, 04:09 PM'), dict(stamp='12 Oct 2026, 04:31 PM'),
-                 dict(stamp='1 min ago'), dict(location='HYDERABAD'), dict(location='CHENNAI VAC'),
+                 dict(stamp='1 min ago'), dict(location='HYDERABAD CONSULAR UNVERIFIED'), dict(location='CHENNAI VAC'),
                  dict(category='H-1B (Interview Waiver)'), dict(day='12 Oct, 26'), dict(day='Not available'),
                  dict(count=0)]
         for changes in cases:
@@ -62,7 +62,7 @@ class ParserTests(unittest.TestCase):
         report, = watch.parse_reports(table(SW_HEADERS, row), NOW, watch.SLOTWATCH)
         self.assertEqual(report.dates_count, 2)
         self.assertEqual(report.reported_at, NOW - timedelta(minutes=10))
-        for i, value in [(0, 'Chennai'), (1, 'Interview'), (2, 'B1/B2'), (4, '10 min ago')]:
+        for i, value in [(0, 'Chennai'), (1, 'Other'), (2, 'B1/B2'), (4, '10 min ago')]:
             other = row.copy()
             other[i] = value
             self.assertEqual(watch.parse_reports(table(SW_HEADERS, other), NOW, watch.SLOTWATCH), [])
@@ -73,6 +73,19 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(report.key, refreshed.key)
         self.assertTrue(watch.matches_recent(report, {'recent': [
             {'seen': report.reported_at.isoformat(), 'count': 2, 'day': None}]}))
+
+    def test_both_stages_are_distinct_in_sources_delivery_and_dedup(self):
+        vac, = watch.parse_reports(page(), NOW)
+        interview, = watch.parse_reports(page(location='HYDERABAD'), NOW)
+        row = ['Hyderabad', 'Interview', 'H1B', '25 Nov 2026 2 new dates',
+               '12 Oct, 9:50 pm IST 10 min ago', 'Inspect']
+        sw, = watch.parse_reports(table(SW_HEADERS, row), NOW, watch.SLOTWATCH)
+        self.assertEqual(interview.stage, sw.stage)
+        self.assertNotEqual(vac.stage, interview.stage)
+        self.assertNotEqual(vac.key, interview.key)
+        self.assertIn('consular interview', watch.spoken_copy(interview))
+        self.assertFalse(watch.matches_recent(interview, {'recent': [
+            {'seen': vac.reported_at.isoformat(), 'count': 2, 'day': None, 'stage': vac.stage}]}))
 
     def test_chicago_dst_uses_date_specific_offset(self):
         winter = datetime(2026, 11, 10, 16, tzinfo=timezone.utc)
