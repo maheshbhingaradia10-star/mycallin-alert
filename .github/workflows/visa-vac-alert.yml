@@ -2,7 +2,7 @@ name: Hyderabad H-1B VAC alerts
 
 on:
   push:
-    branches: [main]
+    branches: [main, hyderabad-audible-alerts]
     paths:
       - 'visa-monitor/**'
       - '.github/workflows/visa-vac-alert.yml'
@@ -15,7 +15,7 @@ on:
         required: true
         default: monitor
         type: choice
-        options: [monitor, test-email, check-now, dry-run]
+        options: [monitor, test-email, test-call, test-push, check-now, dry-run]
 
 permissions:
   contents: read
@@ -34,8 +34,8 @@ jobs:
           python-version: '3.12'
       - run: python -m unittest discover -s visa-monitor -p 'test_*.py' -v
 
-  setup-email:
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'test-email'
+  setup-delivery:
+    if: github.event_name == 'workflow_dispatch' && startsWith(inputs.mode, 'test-')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -45,15 +45,26 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.12'
-      - name: Send clearly labelled setup email
+      - name: Send clearly labelled setup test
         env:
           SMTP_USERNAME: ${{ secrets.VISA_EMAIL_TO }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           EMAIL_TO: ${{ secrets.VISA_EMAIL_TO }}
-        run: python visa-monitor/visa_watch.py --test-email --state /tmp/visa-test-state.json
+          RUN_MODE: ${{ inputs.mode }}
+          TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
+          TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
+          VISA_CALL_FROM: ${{ secrets.VISA_CALL_FROM }}
+          VISA_CALL_TO: ${{ secrets.VISA_CALL_TO }}
+          PUSHOVER_APP_TOKEN: ${{ secrets.PUSHOVER_APP_TOKEN }}
+          PUSHOVER_USER_KEY: ${{ secrets.PUSHOVER_USER_KEY }}
+        run: |
+          case "$RUN_MODE" in
+            test-email|test-call|test-push) python visa-monitor/visa_watch.py "--$RUN_MODE" --state /tmp/visa-test-state.json ;;
+            *) exit 1 ;;
+          esac
 
   watch:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'test-email')
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !startsWith(inputs.mode, 'test-'))
     runs-on: ubuntu-latest
     timeout-minutes: 28
     concurrency:
@@ -76,6 +87,13 @@ jobs:
         env:
           RUN_MODE: ${{ inputs.mode || 'monitor' }}
           PYTHONUNBUFFERED: '1'
+          VISA_ALERT_CHANNEL: ${{ vars.VISA_ALERT_CHANNEL }}
+          TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
+          TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
+          VISA_CALL_FROM: ${{ secrets.VISA_CALL_FROM }}
+          VISA_CALL_TO: ${{ secrets.VISA_CALL_TO }}
+          PUSHOVER_APP_TOKEN: ${{ secrets.PUSHOVER_APP_TOKEN }}
+          PUSHOVER_USER_KEY: ${{ secrets.PUSHOVER_USER_KEY }}
           SMTP_USERNAME: ${{ secrets.VISA_EMAIL_TO }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           EMAIL_TO: ${{ secrets.VISA_EMAIL_TO }}
