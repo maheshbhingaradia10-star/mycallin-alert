@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Check public Hyderabad H-1B VAC reports and dispatch email or audible push."""
+"""Check public Hyderabad H-1B stamping reports and dispatch email or audible push."""
 from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from public_reports import CVS, SLOTWATCH, WINDOW, cvs_rows, slotwatch_rows
+from public_reports import CVS, SLOTWATCH, WINDOW, VAC, cvs_rows, slotwatch_rows
 import audible_push
 import phone_call
 from contextlib import contextmanager
@@ -50,19 +50,21 @@ class Report:
     image_hash: str
     dates_count: int
     source: str = SOURCE
+    stage: str = VAC
 
     @property
     def key(self):
         # Same screenshot is not re-alerted if the snapshot timestamp changes.
-        raw = f'{self.source}|HYDERABAD VAC|H-1B (Regular)|{self.image_hash}|{self.appointment}'
+        location = 'HYDERABAD VAC' if self.stage == VAC else 'HYDERABAD CONSULAR'
+        raw = f'{self.source}|{location}|H-1B (Regular)|{self.image_hash}|{self.appointment}'
         return hashlib.sha256(raw.encode()).hexdigest()
 
 
 def parse_reports(document: str, now: datetime, source=SOURCE) -> list[Report]:
     parser = cvs_rows if source == SOURCE else slotwatch_rows
     try:
-        return [Report(day, stamp, stamp.isoformat(), count, source)
-                for day, stamp, count in parser(document, now)]
+        return [Report(day, stamp, stamp.isoformat(), count, source, stage)
+                for day, stamp, count, stage in parser(document, now)]
     except ValueError as error:
         raise SourceError(str(error)) from None
 
@@ -159,8 +161,8 @@ def alert_copy(report):
     when = report.reported_at
     date_info = (f'Earliest: {report.appointment:%d %b %Y}.' if report.appointment
                  else 'Dates hidden; December availability unconfirmed.')
-    return ('Hyderabad H-1B VAC',
-            f'{report.dates_count} biometrics dates reported. {date_info} Seen '
+    return (f'Hyderabad H-1B {report.stage}',
+            f'{report.dates_count} {report.stage} dates reported. {date_info} Seen '
             f'{when.astimezone(CHICAGO):%d %b %H:%M %Z} / {when.astimezone(INDIA):%d %b %H:%M %Z}. '
             f'Community report, not confirmed bookable. Source: {report.source}')
 
@@ -232,6 +234,8 @@ def send_message(msg, key, state, state_path):
 
 def matches_recent(report, state):
     for item in state.get('recent', []):
+        if item.get('stage', VAC) != report.stage:
+            continue
         stamp = datetime.fromisoformat(item['seen'])
         if abs(stamp - report.reported_at) > WINDOW or item['count'] != report.dates_count:
             continue
@@ -246,7 +250,7 @@ def spoken_copy(report):
         return 'Test only. This is your Hyderabad visa call test. No opening is being reported.'
     day = (f'Earliest reported date: {report.appointment:%B %d, %Y}.'
            if report.appointment else 'The dates are hidden.')
-    return (f'Hyderabad H one B biometrics alert. {report.dates_count} dates reported. '
+    return (f'Hyderabad H one B {report.stage} alert. {report.dates_count} dates reported. '
             f'{day} Availability is not confirmed. Check the official visa portal now.')
 
 
@@ -318,7 +322,7 @@ def check_once(state_path: Path, interval: int, dry_run=False, channel='email'):
                     finally:
                         if report.key in state['reports']:
                             state['recent'].append({'seen': report.reported_at.isoformat(), 'count': report.dates_count,
-                                                    'day': report.appointment.isoformat() if report.appointment else None})
+                                                    'stage': report.stage, 'day': report.appointment.isoformat() if report.appointment else None})
                             save_state(state_path, state)
         LOG.info('qualifying public reports=%d%s', total, ' (dry run)' if dry_run else '')
         return succeeded
